@@ -1,0 +1,22 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["github>klutchell/renovate-config"],
+  "customManagers": [
+    {
+      "description": "Renovate has no fly.toml manager. Bump the image in [build].",
+      "customType": "regex",
+      "managerFilePatterns": ["/(^|/)fly\\.toml$/"],
+      "matchStrings": [
+        "image\\s*=\\s*\"(?<depName>[^\"\\s:@]+):(?<currentValue>[^\"\\s@]+)\""
+      ],
+      "datasourceTemplate": "docker"
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "A merge that changes either file deploys to production. MCPHub is an internet-facing auth server, and flyctl holds the deploy token, so review each update.",
+      "matchFileNames": ["fly.toml", ".github/workflows/fly.yml"],
+      "automerge": false
+    }
+  ]
+}
