@@ -61,19 +61,43 @@ claude mcp add <server> https://<app>.fly.dev/mcp/<server> --transport http
 
 Add a connector with the URL `https://<app>.fly.dev/mcp/<server>`.
 
-## Upgrading
+## Continuous deployment
 
-Check the [release notes](https://github.com/samanhappy/mcphub/releases), snapshot
-the volume, then bump the `image` tag in `fly.toml` and redeploy.
+`.github/workflows/fly.yml` deploys when a push to `main` changes `fly.toml` or
+the workflow, and on demand from the Actions tab. Each run snapshots
+`mcphub_data`, deploys, then checks `/health`.
+
+It needs the app name as the `FLY_APP` repo variable, and an app-scoped deploy
+token as the `FLY_API_TOKEN` secret of a `production` environment that only `main`
+can deploy to. A run on any other branch never sees the token:
 
 ```bash
-fly volumes list -a "$APP"
-fly volumes snapshots create <volume-id>
-fly deploy -a "$APP"
+gh variable set FLY_APP --body "$APP"
+ENV='repos/{owner}/{repo}/environments/production'
+gh api -X PUT "$ENV" \
+  -F 'deployment_branch_policy[protected_branches]=false' \
+  -F 'deployment_branch_policy[custom_branch_policies]=true'
+gh api -X POST "$ENV/deployment-branch-policies" -f name=main -f type=branch
+fly tokens create deploy -a "$APP" --name github-actions --expiry 8760h |
+  gh secret set FLY_API_TOKEN --env production
 ```
 
+The token expires after a year. To rotate it, run the same command again, then
+revoke the old token with `fly tokens list -a "$APP"` and `fly tokens revoke <id>`.
+
+## Upgrading
+
+Renovate opens a PR 3 days after a new MCPHub image is out, the shared preset's
+minimum release age. It never automerges that one, because merging deploys
+straight to production. Read the
+[release notes](https://github.com/samanhappy/mcphub/releases), then merge; CI takes
+the snapshot before it deploys. For a security release, bump the tag by hand
+instead of waiting.
+
 Settings live on the volume, not in the image, so rolling back is putting the old
-tag back and deploying again.
+tag back and merging again. If an upgrade rewrote the settings file, also
+[restore](https://fly.io/docs/volumes/snapshots/#restore-a-volume-from-a-snapshot)
+the snapshot CI took before the deploy (`fly volumes snapshots list <volume-id>`).
 
 Watch for security releases. MCPHub is an internet-facing auth server and has
 shipped several advisories, including a critical SSE impersonation bug fixed in

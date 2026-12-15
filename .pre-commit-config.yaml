@@ -1,0 +1,55 @@
+# See https://pre-commit.com for more information
+# See https://pre-commit.com/hooks.html for more hooks
+# Each hook runs from a runtime that pre-commit manages (Python, Node or Go), not Docker.
+repos:
+-   repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+    -   id: trailing-whitespace
+    -   id: end-of-file-fixer
+    -   id: check-yaml
+    -   id: check-json
+    -   id: check-toml
+    -   id: check-merge-conflict
+        # Without this arg the hook passes outside a merge, so CI never fails.
+        args: [--assume-in-merge]
+    -   id: check-added-large-files
+        # Without this arg the hook checks staged files only, so CI never fails.
+        args: [--enforce-all]
+
+-   repo: https://github.com/renovatebot/pre-commit-hooks
+    rev: 45.25.3
+    hooks:
+    -   id: renovate-config-validator
+
+-   repo: https://github.com/rhysd/actionlint
+    rev: v1.7.12
+    hooks:
+    -   id: actionlint
+
+-   repo: https://github.com/zizmorcore/zizmor-pre-commit
+    rev: v1.33.1
+    hooks:
+    -   id: zizmor
+
+-   repo: https://github.com/igorshubovych/markdownlint-cli
+    rev: v0.50.1
+    hooks:
+    -   id: markdownlint
+
+-   repo: https://github.com/gitleaks/gitleaks
+    rev: v8.30.1
+    hooks:
+    # `gitleaks-docker` is not used because its image reference carries no tag.
+    -   id: gitleaks
+        # The default entry scans staged changes only, so it scans nothing in CI.
+        # `gitleaks dir` does not read .gitignore, so scan a copy of the git index.
+        # dash skips the EXIT trap on a signal, so the INT/TERM/HUP trap calls exit.
+        # The subshell keeps the parent shell out of "$d" when the EXIT trap runs.
+        # So the trap resolves a relative "$d", and Windows can delete "$d".
+        # The trailing `gitleaks` is `$0`, so hook `args` reach gitleaks via "$@".
+        entry: >-
+          sh -c 'd=$(mktemp -d)
+          && trap "rm -rf \"\$d\"" EXIT && trap "exit 130" INT TERM HUP
+          && git checkout-index -a --prefix="$d/"
+          && (cd "$d" && gitleaks dir --redact --verbose "$@" .)' gitleaks

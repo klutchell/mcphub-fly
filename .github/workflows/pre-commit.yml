@@ -1,0 +1,17 @@
+---
+name: Pre-commit
+
+on:
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  pre_commit:
+    name: Pre-commit hooks
+    # Stay on @main like the other repos. The shared Renovate preset does not pin
+    # this repo's workflows, because a SHA pin would change on every merge there.
+    uses: klutchell/renovate-config/.github/workflows/pre-commit.yml@main # zizmor: ignore[unpinned-uses]

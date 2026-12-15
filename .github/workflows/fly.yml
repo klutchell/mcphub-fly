@@ -1,0 +1,118 @@
+---
+name: Fly Deploy
+
+# No pull_request trigger: a fork PR must never reach FLY_API_TOKEN.
+on:
+  push:
+    branches:
+      - main
+    # A workflow change deploys too, so a pipeline change gets tested on merge.
+    paths:
+      - fly.toml
+      - .github/workflows/fly.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A plain `run:` is `bash -e` with no pipefail, so a failed flyctl call in a pipe
+# would feed jq empty input. `shell: bash` adds `-o pipefail`.
+defaults:
+  run:
+    shell: bash
+
+# Queue deploys, never cancel one halfway through.
+concurrency:
+  group: fly-deploy
+  cancel-in-progress: false
+
+env:
+  # renovate: datasource=github-releases depName=superfly/flyctl extractVersion=^v(?<version>.+)$
+  FLYCTL_VERSION: 0.5.34
+  # The volume in fly.toml [mounts].
+  VOLUME_NAME: mcphub_data
+
+jobs:
+  deploy:
+    name: Deploy
+    # workflow_dispatch accepts any ref. The environment's branch policy holds
+    # FLY_API_TOKEN back from every ref but main; the `if` skips those runs cleanly.
+    if: github.ref == 'refs/heads/main'
+    environment: production
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+
+    env:
+      FLY_APP: ${{ vars.FLY_APP }}
+
+    steps:
+      - name: Check configuration
+        run: |
+          if [ -z "${FLY_APP}" ]; then
+            echo "::error::Set the FLY_APP repository variable."
+            exit 1
+          fi
+
+      # https://github.com/actions/checkout
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # https://github.com/superfly/flyctl-actions
+      # The action installs only the `flyctl` binary, not the `fly` link.
+      - name: Set up flyctl
+        uses: superfly/flyctl-actions/setup-flyctl@ed8efb33836e8b2096c7fd3ba1c8afe303ebbff1 # 1.6
+        with:
+          version: ${{ env.FLYCTL_VERSION }}
+
+      # https://fly.io/docs/volumes/snapshots/
+      # `snapshots create` returns when the snapshot is scheduled. A snapshot goes
+      # waiting -> running -> created. Wait for a `created` snapshot newer than every
+      # earlier one and none in progress, so the deploy starts after a full copy.
+      # Old snapshots can expire meanwhile, so compare times, not counts.
+      - name: Snapshot volume
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+        run: |
+          # A restore or a fork leaves a second volume with the same name, detached.
+          if ! id="$(flyctl volumes list -a "${FLY_APP}" --json |
+            jq -er --arg name "${VOLUME_NAME}" \
+              'map(select(.name == $name and .attached_machine_id != null))
+                | if length == 1 then .[0].id else empty end')"; then
+            echo "::error::Expected one attached volume named ${VOLUME_NAME} in ${FLY_APP}."
+            exit 1
+          fi
+
+          newest="$(flyctl volumes snapshots list "${id}" -a "${FLY_APP}" --json |
+            jq -r '[(. // [])[].created_at] | max // ""')"
+          flyctl volumes snapshots create "${id}" -a "${FLY_APP}"
+
+          for _ in $(seq 60); do
+            sleep 10
+            if flyctl volumes snapshots list "${id}" -a "${FLY_APP}" --json |
+              jq -e --arg newest "${newest}" \
+                '(. // []) | any(.status == "created" and .created_at > $newest)
+                  and all(.status != "waiting" and .status != "running")' >/dev/null; then
+              echo "Snapshot of ${id} created."
+              exit 0
+            fi
+          done
+
+          echo "::error::Snapshot of ${id} did not finish in 10 minutes."
+          exit 1
+
+      - name: Deploy
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+        run: flyctl deploy -a "${FLY_APP}" --remote-only
+
+      # /health returns 200 for healthy and degraded. The retries cover a
+      # machine that is still resuming from suspend.
+      - name: Check health
+        run: |
+          status="$(curl -sS -o /dev/null -w '%{http_code}' \
+            --retry 6 --retry-delay 10 --retry-all-errors --max-time 15 \
+            "https://${FLY_APP}.fly.dev/health")"
+          echo "/health returned ${status}"
+          [ "${status}" = "200" ]
