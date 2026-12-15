@@ -1,5 +1,5 @@
-# `app` and `primary_region` are intentionally omitted so this file stays
-# portable. Pass `-a <app>` to flyctl, or let `fly launch` fill them in locally.
+app = "mcphub"
+primary_region = "iad"
 
 [build]
   image = "samanhappy/mcphub:1.0.28"
