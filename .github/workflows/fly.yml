@@ -41,7 +41,7 @@ jobs:
     # FLY_API_TOKEN back from every ref but main; the `if` skips those runs cleanly.
     if: github.ref == 'refs/heads/main'
     environment: production
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
 
     steps:
