@@ -10,16 +10,14 @@ exists, and derives its base URL from the request.
 
 ## Setup
 
-`fly.toml` has no `app` or `primary_region` so it stays portable, which means
-passing `-a` to each command and picking the region when you create the volume.
+`fly.toml` names the app (`mcphub`) and the region (`iad`), so flyctl needs no
+`-a` when you run it from this repo.
 
 ```bash
-APP=mcphub
-
-fly apps create "$APP"
-fly volumes create mcphub_data -a "$APP" -r yyz -s 1
-fly secrets set -a "$APP" JWT_SECRET="$(openssl rand -hex 32)"
-fly deploy -a "$APP"
+fly apps create mcphub
+fly volumes create mcphub_data -r iad -s 1
+fly secrets set JWT_SECRET="$(openssl rand -hex 32)"
+fly deploy
 ```
 
 `JWT_SECRET` isn't optional. Without it MCPHub generates a new secret on every
@@ -30,19 +28,19 @@ boot, so every session breaks each time the machine resumes from suspend.
 MCPHub prints a generated admin password once, on first boot:
 
 ```bash
-fly logs -a "$APP" | grep 'Generated admin password'
+fly logs | grep 'Generated admin password'
 ```
 
-Log in at `https://<app>.fly.dev` as `admin`, then change it from the admin panel.
-To pick the password yourself instead, set `ADMIN_PASSWORD` as a secret before the
-first deploy.
+Log in at `https://mcp.klutchell.dev` as `admin`, then change it from the admin
+panel. To pick the password yourself instead, set `ADMIN_PASSWORD` as a secret
+before the first deploy.
 
 ## Adding MCP servers
 
 Add servers from the dashboard, then connect clients to:
 
 ```text
-https://<app>.fly.dev/mcp/<server>
+https://mcp.klutchell.dev/mcp/<server>
 ```
 
 ### OAuth clients (Claude.ai, Notion, etc.)
@@ -54,36 +52,67 @@ and prompt you to log in.
 ### Claude Code
 
 ```bash
-claude mcp add <server> https://<app>.fly.dev/mcp/<server> --transport http
+claude mcp add <server> https://mcp.klutchell.dev/mcp/<server> --transport http
 ```
 
 ### Claude Desktop
 
-Add a connector with the URL `https://<app>.fly.dev/mcp/<server>`.
+Add a connector with the URL `https://mcp.klutchell.dev/mcp/<server>`.
+
+## Custom domain
+
+The app serves `mcp.klutchell.dev` behind the Cloudflare proxy. Cloudflare answers
+DNS with its own addresses, so Fly can't validate through the A, AAAA or CNAME
+record. It validates through the extra records `fly certs setup` prints instead:
+
+```bash
+fly certs add mcp.klutchell.dev
+fly certs setup mcp.klutchell.dev
+```
+
+- `_acme-challenge.mcp.klutchell.dev`, a CNAME to the `flydns.net` target. This
+  is the record that gets the certificate issued and renewed.
+- `_fly-ownership.mcp.klutchell.dev`, a TXT record. Fly lists it as required
+  behind a proxy.
+
+The proxied record itself points at the app's A and AAAA addresses, or at the
+app-specific CNAME target (`<id>.mcphub.fly.dev`, not `mcphub.fly.dev`). If
+`fly certs check` still says "Not verified" once DNS resolves, run
+`fly certs add` again.
+
+```bash
+fly certs check mcp.klutchell.dev
+curl -s https://mcp.klutchell.dev/health
+```
+
+Behind the proxy, MCPHub sees a Cloudflare edge address as the client IP, since
+`TRUST_PROXY` trusts only Fly's hop.
+
+See [custom domains](https://fly.io/docs/networking/custom-domain/).
 
 ## Continuous deployment
 
 `.github/workflows/fly.yml` deploys when a push to `main` changes `fly.toml` or
 the workflow, and on demand from the Actions tab. Each run snapshots
-`mcphub_data`, deploys, then checks `/health`.
+`mcphub_data`, deploys, then checks `https://mcp.klutchell.dev/health`, which
+also proves the certificate.
 
-It needs the app name as the `FLY_APP` repo variable, and an app-scoped deploy
-token as the `FLY_API_TOKEN` secret of a `production` environment that only `main`
-can deploy to. A run on any other branch never sees the token:
+It needs an app-scoped deploy token as the `FLY_API_TOKEN` secret of a
+`production` environment that only `main` can deploy to. A run on any other
+branch never sees the token:
 
 ```bash
-gh variable set FLY_APP --body "$APP"
 ENV='repos/{owner}/{repo}/environments/production'
 gh api -X PUT "$ENV" \
   -F 'deployment_branch_policy[protected_branches]=false' \
   -F 'deployment_branch_policy[custom_branch_policies]=true'
 gh api -X POST "$ENV/deployment-branch-policies" -f name=main -f type=branch
-fly tokens create deploy -a "$APP" --name github-actions --expiry 8760h |
+fly tokens create deploy --name github-actions --expiry 8760h |
   gh secret set FLY_API_TOKEN --env production
 ```
 
 The token expires after a year. To rotate it, run the same command again, then
-revoke the old token with `fly tokens list -a "$APP"` and `fly tokens revoke <id>`.
+revoke the old token with `fly tokens list` and `fly tokens revoke <id>`.
 
 ## Upgrading
 
@@ -106,8 +135,8 @@ shipped several advisories, including a critical SSE impersonation bug fixed in
 ## Verify
 
 ```bash
-fly status -a "$APP"
-curl -s https://<app>.fly.dev/health
+fly status
+curl -s https://mcp.klutchell.dev/health
 ```
 
 `/health` is public and unauthenticated. It returns 200 for both `healthy` and

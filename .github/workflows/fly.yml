@@ -31,6 +31,8 @@ env:
   FLYCTL_VERSION: 0.5.34
   # The volume in fly.toml [mounts].
   VOLUME_NAME: mcphub_data
+  # The custom domain, so the health check also proves the certificate.
+  HEALTH_URL: https://mcp.klutchell.dev/health
 
 jobs:
   deploy:
@@ -42,14 +44,13 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
 
-    env:
-      FLY_APP: ${{ vars.FLY_APP }}
-
     steps:
       - name: Check configuration
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
         run: |
-          if [ -z "${FLY_APP}" ]; then
-            echo "::error::Set the FLY_APP repository variable."
+          if [ -z "${FLY_API_TOKEN}" ]; then
+            echo "::error::Set the FLY_API_TOKEN secret of the production environment."
             exit 1
           fi
 
@@ -76,21 +77,21 @@ jobs:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
         run: |
           # A restore or a fork leaves a second volume with the same name, detached.
-          if ! id="$(flyctl volumes list -a "${FLY_APP}" --json |
+          if ! id="$(flyctl volumes list --json |
             jq -er --arg name "${VOLUME_NAME}" \
               'map(select(.name == $name and .attached_machine_id != null))
                 | if length == 1 then .[0].id else empty end')"; then
-            echo "::error::Expected one attached volume named ${VOLUME_NAME} in ${FLY_APP}."
+            echo "::error::Expected one attached volume named ${VOLUME_NAME}."
             exit 1
           fi
 
-          newest="$(flyctl volumes snapshots list "${id}" -a "${FLY_APP}" --json |
+          newest="$(flyctl volumes snapshots list "${id}" --json |
             jq -r '[(. // [])[].created_at] | max // ""')"
-          flyctl volumes snapshots create "${id}" -a "${FLY_APP}"
+          flyctl volumes snapshots create "${id}"
 
           for _ in $(seq 60); do
             sleep 10
-            if flyctl volumes snapshots list "${id}" -a "${FLY_APP}" --json |
+            if flyctl volumes snapshots list "${id}" --json |
               jq -e --arg newest "${newest}" \
                 '(. // []) | any(.status == "created" and .created_at > $newest)
                   and all(.status != "waiting" and .status != "running")' >/dev/null; then
@@ -105,7 +106,7 @@ jobs:
       - name: Deploy
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
-        run: flyctl deploy -a "${FLY_APP}" --remote-only
+        run: flyctl deploy --remote-only
 
       # /health returns 200 for healthy and degraded. The retries cover a
       # machine that is still resuming from suspend.
@@ -113,6 +114,6 @@ jobs:
         run: |
           status="$(curl -sS -o /dev/null -w '%{http_code}' \
             --retry 6 --retry-delay 10 --retry-all-errors --max-time 15 \
-            "https://${FLY_APP}.fly.dev/health")"
+            "${HEALTH_URL}")"
           echo "/health returned ${status}"
           [ "${status}" = "200" ]
