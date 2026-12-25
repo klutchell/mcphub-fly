@@ -28,7 +28,7 @@ concurrency:
 
 env:
   # renovate: datasource=github-releases depName=superfly/flyctl extractVersion=^v(?<version>.+)$
-  FLYCTL_VERSION: 0.5.34
+  FLYCTL_VERSION: 0.5.40
   # The volume in fly.toml [mounts].
   VOLUME_NAME: mcphub_data
   # The custom domain, so the health check also proves the certificate.
